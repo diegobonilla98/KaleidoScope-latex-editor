@@ -248,9 +248,10 @@ export function menu(title, entries) {
 }
 
 export function modal(title, content, wide = false) {
-  const dialog = document.querySelector('#dialog');
-  if (dialog.open) dialog.close();
-  dialog.className = wide ? 'wide' : '';
+  const previous = document.querySelector('#dialog');
+  if (previous.open) previous.close();
+  const dialog = node('dialog', { id: 'dialog', class: wide ? 'wide' : '' });
+  previous.replaceWith(dialog);
   dialog.replaceChildren(node('header', {}, node('h2', {}, title),
     button('×', () => dialog.close(), 'icon', { 'aria-label': 'Close dialog' })), content);
   dialog.showModal();
