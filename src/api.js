@@ -2,7 +2,7 @@ import { maxFile, hashPattern, models, textFile, validPath } from './shared.js';
 import { body, boundedBytes, checkObjects, commit, createProject, enforce, first, getCredential, HttpError, json,
   normalizePreferences, normalizeProject, objectKey, preferences, projectRow, readProject, readText, rows, run, saveObject,
   setCredential, statement, validId } from './store.js';
-import { agent, usage } from './agent.js';
+import { agent, completeAtCursor, usage } from './agent.js';
 
 const tables = {
   revisions: ['rev', 'state', 'message', 'created'],
@@ -143,6 +143,7 @@ export async function api(request, env, owner) {
 
   const row = await projectRow(env, owner, id, !area || area === 'backup' || area === 'history');
   const project = readProject(row);
+  if (area === 'completion' && method === 'POST') return completeAtCursor(request, env, owner, project, await body(request, 32 * 1024));
   if (!area && method === 'GET') return json(project);
   if (!area && method === 'PUT') {
     const data = await body(request);

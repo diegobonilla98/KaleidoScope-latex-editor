@@ -19,7 +19,7 @@ export async function request(path, method = 'GET', data, options = {}) {
   return response.json();
 }
 
-export const loadBlob = hash => request('objects/' + hash, 'GET', undefined, { bytes: true });
+export const loadBlob = (hash, signal) => request('objects/' + hash, 'GET', undefined, { bytes: true, signal });
 export const loadText = async hash => new TextDecoder().decode(await loadBlob(hash));
 export const timestamp = value => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(value);
 export const sleepTick = () => new Promise(resolve => setTimeout(resolve, 0));

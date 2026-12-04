@@ -1,6 +1,7 @@
 import { BusyTexRunner, LuaLatex, PdfLatex, XeLatex } from 'texlyre-busytex';
 import { loadBlob, pool } from './client.js';
 import { textFile } from './shared.js';
+import { supplementTex } from './tex-supplements.js';
 
 const engine = { pdflatex: PdfLatex, xelatex: XeLatex, lualatex: LuaLatex };
 const base = '/compiler';
@@ -29,13 +30,13 @@ function prepare(collectionName) {
   return runner;
 }
 
-export function stopCompiler() {
+export function stopCompiler(reason = new DOMException('Compilation canceled.', 'AbortError')) {
   const active = current;
   if (!active) return;
   current = null;
   runner?.terminate();
   runner = null;
-  active.abort();
+  active.abort(reason);
 }
 
 export async function compileProject(project, onProgress, clean = false) {
@@ -51,18 +52,20 @@ export async function compileProject(project, onProgress, clean = false) {
   }
   const start = performance.now();
   const cancelled = new Promise((_, reject) => {
-    abort.signal.addEventListener('abort', () => reject(new DOMException('Compilation canceled.', 'AbortError')), { once: true });
+    abort.signal.addEventListener('abort', () => reject(abort.signal.reason), { once: true });
   });
   const timer = setTimeout(() => {
-    if (current === abort) stopCompiler();
+    if (current === abort) stopCompiler(new DOMException('Compilation timed out after four minutes.', 'TimeoutError'));
   }, 240000);
   const job = async () => {
     onProgress?.('Loading project and TeX Live…');
-    const files = await pool(Object.entries(project.files), async ([path, entry]) => {
-      const content = await loadBlob(entry.hash);
+    const entries = Object.entries(project.files).filter(([path]) => !/\.(?:log|fls|fdb_latexmk|synctex(?:\.gz)?)$/i.test(path));
+    const files = await pool(entries, async ([path, entry]) => {
+      const content = await loadBlob(entry.hash, abort.signal);
       return { path, content: path === project.main || textFile(path) ? new TextDecoder().decode(content) : content };
     });
     const main = files.find(file => file.path === project.main);
+    const input = supplementTex(main, files, project.engine);
     const heavy = files.some(file => typeof file.content === 'string' &&
       /\\(?:documentclass|usepackage)(?:\[[^\]]*\])?\{[^}]*\b(?:acmart|llncs|elsarticle|pgfplots|biblatex)\b/.test(file.content));
     const selected = heavy || collection === 'extra' && runner ? 'extra' : 'recommended';
@@ -74,7 +77,7 @@ export async function compileProject(project, onProgress, clean = false) {
       onProgress?.('Running LaTeX and bibliography passes…');
       const compiler = new engine[project.engine](active);
       const result = await compiler.compile({
-        input: main.content, mainTexPath: main.path, additionalFiles: files.filter(file => file !== main),
+        ...input, mainTexPath: main.path,
         shellEscape: false, verbose: 'info'
       });
       const log = result.logs?.flatMap(entry => [entry.cmd, entry.log || entry.stdout, entry.stderr, entry.missfontlog])
@@ -130,7 +133,8 @@ export function diagnostics(log, files, main) {
 }
 
 export async function syncLocations(bytes) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const source = new Blob([bytes]);
+  const stream = bytes[0] === 31 && bytes[1] === 139 ? source.stream().pipeThrough(new DecompressionStream('gzip')) : source.stream();
   const text = await new Response(stream).text();
   const files = Object.create(null);
   const points = [];
@@ -143,12 +147,36 @@ export async function syncLocations(bytes) {
   for (const line of text.split('\n')) {
     const file = line.match(/^Input:(\d+):(.+)$/);
     const sheet = line.match(/^\{(\d+)/);
-    const point = line.match(/^[xhvk](\d+),(\d+)(?:,\d+)?:([-\d]+),([-\d]+)/);
-    if (file) files[file[1]] = file[2].replace(/^\.\//, '');
+    const point = line.match(/^[xhvk([](\d+),(\d+)(?:,\d+)?:([-\d]+),([-\d]+)/);
+    if (file) files[file[1]] = file[2].trimEnd().replaceAll('\\', '/').replace(/^\.\//, '');
     if (sheet) page = +sheet[1];
-    if (point && files[point[1]]) points.push({
+    if (point && page && +point[2] && files[point[1]]) points.push({
       path: files[point[1]], line: +point[2], page, x: (+point[3] + offsetX) * scale, y: (+point[4] + offsetY) * scale
     });
   }
   return points;
+}
+
+export function syncIndex(points, project) {
+  const paths = new Set(Object.keys(project.files));
+  const directory = project.main.slice(0, project.main.lastIndexOf('/') + 1);
+  const mapped = new Map(), byFile = new Map(), byPage = new Map();
+  for (const point of points) {
+    if (!mapped.has(point.path)) {
+      const raw = point.path.replace(/\/\.\//g, '/');
+      const absolute = raw.startsWith('/');
+      const exact = raw.replace(/^\/+/, '');
+      const relative = directory + exact;
+      const suffix = absolute ? [...paths].filter(path => raw.endsWith('/' + path)).sort((a, b) => b.length - a.length) : [];
+      mapped.set(point.path, paths.has(exact) ? exact : paths.has(relative) ? relative : suffix[0]);
+    }
+    const path = mapped.get(point.path);
+    if (!path) continue;
+    const location = { ...point, path };
+    if (!byFile.has(path)) byFile.set(path, []);
+    if (!byPage.has(point.page)) byPage.set(point.page, []);
+    byFile.get(path).push(location);
+    byPage.get(point.page).push(location);
+  }
+  return { byFile, byPage };
 }

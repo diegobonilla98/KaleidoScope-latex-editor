@@ -1,7 +1,8 @@
 import { ask, button, confirmAction, download, listDrafts, loadBlob, loadText, makeZip, menu, modal, node, notice,
   pool, removeDraft, request, timestamp, upload, writeDraft } from './client.js';
-import { compileProject, diagnostics, stopCompiler, syncLocations } from './compile.js';
+import { compileProject, diagnostics, stopCompiler, syncIndex, syncLocations } from './compile.js';
 import { buildEditor, PdfPreview, renderDiff } from './editor.js';
+import { showSymbols } from './symbols.js';
 import { engines, inferMain, textFile, validPath } from './shared.js';
 import { showHistory, showProposal } from './review.js';
 import { Assistant } from './assistant.js';
@@ -13,6 +14,24 @@ const baseName = path => path.split('/').at(-1);
 const empty = text => node('div', { class: 'pane-empty' }, text);
 const panel = (label, ...actions) => node('div', { class: 'panel-head' },
   node('h2', {}, label), node('div', { class: 'row' }, actions));
+const texSource = path => /\.(?:tex|bib|cls|sty|bst|tikz|ltx|bbx|cbx)$/i.test(path);
+const dirname = path => path.slice(0, path.lastIndexOf('/') + 1);
+const sectionDepth = ['part', 'chapter', 'section', 'subsection', 'subsubsection'];
+
+function relativePath(from, target) {
+  const left = dirname(from).split('/').filter(Boolean), right = target.split('/');
+  while (left.length && right.length > 1 && left[0] === right[0]) { left.shift(); right.shift(); }
+  return '../'.repeat(left.length) + right.join('/');
+}
+
+function sourcePath(path) {
+  const parts = [];
+  for (const part of path.split('/')) {
+    if (part === '..') parts.pop();
+    else if (part && part !== '.') parts.push(part);
+  }
+  return parts.join('/');
+}
 
 export class Workspace {
   constructor(root, project, settings, hooks) {
@@ -27,7 +46,8 @@ export class Workspace {
     this.conflicted = false;
     this.links = { labels: new Map(), citations: new Map() };
     this.build = null;
-    this.points = [];
+    this.sync = syncIndex([], project);
+    this.sections = [];
     this.active = '';
     this.activeEdit = '';
     this.keyboard = event => {
@@ -84,13 +104,18 @@ export class Workspace {
   compose() {
     this.fileTree = node('div', { class: 'file-tree', 'aria-label': 'Project files' });
     this.outline = node('div', { class: 'outline' });
+    this.sectionSearch = node('input', { type: 'search', placeholder: 'Filter sections', 'aria-label': 'Filter sections' });
+    this.sectionSearch.addEventListener('input', () => this.paintOutline());
     this.tabBar = node('div', { class: 'source-tabs', role: 'tablist', 'aria-label': 'Open files' });
     this.editorHost = node('div', { class: 'editor-host', hidden: true });
     this.assetHost = node('div', { class: 'asset-host' }, empty('Choose or create a source file.'));
     this.editorFoot = node('div', { class: 'editor-footer' }, node('span', {}, 'Select a source file'));
     this.inline = node('div', { class: 'inline-tools', hidden: true });
     this.pdfArea = node('div', { class: 'pdf-area' }, empty('Compile the main document to see its PDF.'));
-    this.pageLabel = node('span', { class: 'page-count' }, '—');
+    this.pageLabel = node('input', { class: 'pdf-page-number', type: 'number', min: 1, disabled: true, 'aria-label': 'PDF page' });
+    this.pageTotal = node('span', { class: 'page-count' }, '—');
+    this.pageLabel.addEventListener('change', () => this.preview.jump(Number(this.pageLabel.value)));
+    this.pageLabel.addEventListener('keydown', event => { if (event.key === 'Enter') this.pageLabel.blur(); });
     this.log = node('div', { class: 'log-content' }, empty('Compilation diagnostics appear here.'));
     this.logDrawer = node('details', { class: 'log-drawer' }, node('summary', {}, 'Compilation log'), this.log);
     this.saveStatus = node('button', { type: 'button', class: 'save-status', onclick: () =>
@@ -98,6 +123,27 @@ export class Workspace {
     this.buildStatus = node('span', { class: 'build-status', role: 'status' });
     this.compileButton = button('Compile', () => this.building ? stopCompiler() : this.compile(), 'primary');
     this.preview = new PdfPreview(this.pdfArea, this.pageLabel, point => this.inverse(point));
+    this.pickSource = button('Jump to source', () => {
+      if (!this.sync.byPage.size) return notice('Compile a document with SyncTeX to use source links.');
+      this.preview.pickSource = !this.preview.pickSource;
+      this.pickSource.setAttribute('aria-pressed', String(this.preview.pickSource));
+      this.pdfArea.classList.toggle('pick-source', this.preview.pickSource);
+    }, 'quiet pdf-source-link', { title: 'Select a location on the PDF. You can also double-click text.', 'aria-pressed': 'false' });
+    this.sectionTitle = button('Go to section', () => this.navigateSections(), 'quiet current-section', { 'aria-label': 'Go to section' });
+    const bold = button('B', () => this.editor.format('textbf'), 'editor-format bold', { title: 'Bold (Ctrl+B)', 'aria-label': 'Bold' });
+    const italic = button('I', () => this.editor.format('textit'), 'editor-format italic', { title: 'Italic (Ctrl+I)', 'aria-label': 'Italic' });
+    this.suggestButton = button('Suggest', () => this.suggestionRequest ? this.suggestionRequest.abort() : this.suggest(),
+      'copilot-button', { title: 'Inline AI suggestion (Ctrl+Shift+Space)' });
+    this.suggestionStatus = node('span', { class: 'subtle', role: 'status' });
+    this.suggestionTray = node('div', { class: 'suggestion-tray', hidden: true },
+      this.suggestionStatus, node('span', { class: 'spacer' }),
+      button('Accept · Tab', () => this.editor.accept(), 'quiet'),
+      button('Dismiss · Esc', () => this.editor.dismiss(), 'quiet'));
+    this.writerTools = node('div', { class: 'writer-toolbar', hidden: true, 'aria-label': 'Writing tools' },
+      node('div', { class: 'writer-format' }, bold, italic,
+        button('Symbols', () => showSymbols(item => this.insertSymbol(item)), 'quiet'),
+        button('Complete', () => this.editor.autocomplete(), 'quiet', { title: 'LaTeX autocomplete (Ctrl+Space)' })),
+      this.suggestButton);
     this.assistant = new Assistant(this);
     const fileActions = menu('Add', [
       ['New file', () => this.newFile()], ['New folder', () => this.newFolder()],
@@ -105,16 +151,17 @@ export class Workspace {
     ]);
     this.left = node('aside', { class: 'work-panel files-panel' },
       panel('Files', fileActions, button('Search', () => this.search(), 'quiet')), this.fileTree,
-      node('details', { class: 'outline-drawer', open: true }, node('summary', {}, 'Outline'), this.outline));
+      node('details', { class: 'outline-drawer', open: true }, node('summary', {}, 'Outline'),
+        node('div', { class: 'outline-filter' }, this.sectionSearch), this.outline));
     this.source = node('section', { class: 'work-panel source-panel', 'aria-label': 'Source editor' },
-      this.tabBar, this.editorHost, this.assetHost, this.inline, this.editorFoot);
+      this.tabBar, this.writerTools, this.editorHost, this.assetHost, this.inline, this.suggestionTray, this.editorFoot);
     this.pdf = node('section', { class: 'work-panel pdf-panel', 'aria-label': 'Compiled PDF' },
-      panel('Preview', this.buildStatus, menu('PDF', [['Download PDF', () => this.downloadPdf()],
+      panel('PDF preview', this.buildStatus, menu('PDF', [['Download PDF', () => this.downloadPdf()],
         ['Download SyncTeX', () => this.downloadSync()], ['Locate source in PDF', () => this.forward()]])),
       this.pdfArea,
       node('div', { class: 'pdf-nav row' }, button('‹', () => this.preview.turn(-1), 'icon', { 'aria-label': 'Previous page' }),
-        this.pageLabel, button('›', () => this.preview.turn(1), 'icon', { 'aria-label': 'Next page' }),
-        node('span', { class: 'spacer' }), button('−', () => this.preview.scale(-.15), 'icon', { 'aria-label': 'Zoom out' }),
+        this.pageLabel, this.pageTotal, button('›', () => this.preview.turn(1), 'icon', { 'aria-label': 'Next page' }),
+        node('span', { class: 'spacer' }), this.pickSource, button('−', () => this.preview.scale(-.15), 'icon', { 'aria-label': 'Zoom out' }),
         button('+', () => this.preview.scale(.15), 'icon', { 'aria-label': 'Zoom in' })),
       this.logDrawer);
     this.panes = {
@@ -150,7 +197,8 @@ export class Workspace {
       compile: () => this.compile(), save: () => this.flush(), changed: value => this.changed(value),
       selection: state => this.updateStatus(state), complete: kind => this.complete(kind),
       assist: () => this.selectedAction('Rewrite the selected passage for clarity and academic tone.'),
-      definition: () => this.definition()
+      definition: () => this.definition(), outline: () => this.navigateSections(),
+      suggest: () => this.suggest(), suggestionCleared: () => { this.suggestionTray.hidden = true; }
     });
     this.grid.addEventListener('dragover', event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); });
     this.grid.addEventListener('drop', event => {
@@ -191,7 +239,7 @@ export class Workspace {
           separator.addEventListener('lostpointercapture', () => {
             separator.removeEventListener('pointermove', move);
             this.saveLayout();
-            if (this.preview.pdf) this.preview.render().catch(() => {});
+            if (this.preview.pdf) this.preview.fit();
           }, { once: true });
         });
         separator.addEventListener('keydown', event => {
@@ -227,7 +275,7 @@ export class Workspace {
       this.saveLayout();
     } else if (this.hidden.has(key)) this.hidden.delete(key);
     this.layout();
-    if (key === 'pdf' && this.preview.pdf) this.preview.render().catch(() => {});
+    if (key === 'pdf' && this.preview.pdf) this.preview.fit();
   }
 
   saveLayout() {
@@ -329,6 +377,7 @@ export class Workspace {
     clearTimeout(this.saveTimer);
     if (this.building) stopCompiler();
     this.assistant.stop();
+    this.suggestionRequest?.abort();
     this.preview.close();
     this.editor.view.destroy();
     this.assetPreview?.close();
@@ -505,11 +554,12 @@ export class Workspace {
     if (!this.tabs.includes(path)) this.tabs.push(path);
     const generation = (this.openGeneration ?? 0) + 1;
     this.openGeneration = generation;
+    if (path !== this.active) this.suggestionRequest?.abort();
     try {
       if (textFile(path) && !/\.svg$/i.test(path)) {
         const text = await this.sourceText(path);
         if (generation !== this.openGeneration) return;
-        this.editor.open(path, text, this.activeEdit, /\.(tex|bib|cls|sty|bst|tikz|ltx|bbx|cbx)$/i.test(path));
+        if (path !== this.active) this.editor.open(path, text, this.activeEdit, texSource(path));
         this.activeEdit = path;
         this.editorHost.hidden = false;
         this.assetHost.hidden = true;
@@ -538,6 +588,7 @@ export class Workspace {
         this.editorFoot.textContent = path;
       }
       this.active = path;
+      this.writerTools.hidden = this.editorHost.hidden;
       this.renderTree();
       this.renderTabs();
       if (this.activeEdit === path) {
@@ -552,6 +603,8 @@ export class Workspace {
     this.active = '';
     this.activeEdit = '';
     this.editorHost.hidden = true;
+    this.writerTools.hidden = true;
+    this.suggestionTray.hidden = true;
     this.assetHost.hidden = false;
     this.assetHost.replaceChildren(empty('Choose or create a source file.'));
   }
@@ -573,9 +626,17 @@ export class Workspace {
   updateStatus(state) {
     const selection = state.selection.main;
     const line = state.doc.lineAt(selection.head);
+    this.activeSection = this.sectionByFile?.get(this.active)?.findLast(entry => entry.line <= line.number);
+    this.sectionTitle.textContent = this.activeSection?.label || 'Go to section';
+    this.sectionTitle.title = this.activeSection?.label || 'Browse document sections';
+    if (this.outlineSelection !== this.activeSection) {
+      this.outlineSelection = this.activeSection;
+      this.outline.querySelector('[aria-current]')?.removeAttribute('aria-current');
+      this.outlineRows?.get(this.activeSection)?.setAttribute('aria-current', 'location');
+    }
     this.editorFoot.replaceChildren(node('span', {}, `Ln ${line.number}, Col ${selection.head - line.from + 1}`),
-      node('span', {}, `${state.doc.toString().match(/[\p{L}\p{N}]+/gu)?.length ?? 0} words`),
-      button('Find in PDF', () => this.forward(), 'quiet'));
+      this.sectionTitle,
+      button('Find in PDF', () => this.forward(), 'quiet', { title: 'Find the current source line in the PDF' }));
     if (selection.empty && this.inline.hidden) return;
     this.inline.hidden = selection.empty;
     if (!selection.empty && !this.inline.childNodes.length) {
@@ -588,6 +649,51 @@ export class Workspace {
           ['Check derivation', () => this.selectedAction('Review the selected derivation and point out any missing assumptions.')],
           ['Ask about selection', () => this.askSelection()]
         ]));
+    }
+  }
+
+  insertSymbol(item) {
+    const selection = this.editor.selection();
+    const body = item.tex.replace('{}', '{' + selection.text + '}');
+    const code = item.display ? body : '\\ensuremath{' + body + '}';
+    const hole = code.indexOf('{}');
+    if (item.requires) notice('This command requires ' + item.requires + ' in the preamble.');
+    this.editor.insert(code, hole < 0 ? undefined : hole + 1);
+  }
+
+  async suggest() {
+    if (!this.active || this.active !== this.activeEdit || this.suggestionRequest) return;
+    this.editor.dismiss();
+    const path = this.active;
+    const state = this.editor.view.state;
+    const selection = state.selection.main;
+    if (!selection.empty || state.selection.ranges.length > 1) {
+      notice('Place one cursor where you want the suggestion, or use Rewrite on the selected text.');
+      return;
+    }
+    const pos = selection.head;
+    const before = state.sliceDoc(Math.max(0, pos - 4800), pos);
+    const after = state.sliceDoc(pos, pos + 1200);
+    if (!before.trim() && !after.trim()) { notice('Add some text before requesting a suggestion.'); return; }
+    const controller = new AbortController();
+    this.suggestionRequest = controller;
+    this.suggestButton.textContent = 'Stop suggestion';
+    this.suggestButton.setAttribute('aria-busy', 'true');
+    try {
+      const { insertion } = await this.api('/completion', 'POST', { path, before, after }, { signal: controller.signal });
+      const current = this.editor.view.state;
+      if (this.active !== path || current.doc !== state.doc || !current.selection.eq(state.selection)) return;
+      if (!insertion.trim()) { notice('No continuation was suggested here.'); return; }
+      this.editor.suggest(insertion, pos);
+      this.inline.hidden = true;
+      this.suggestionStatus.textContent = 'AI suggestion';
+      this.suggestionTray.hidden = false;
+    } catch (error) {
+      if (error.name !== 'AbortError') this.showError(error);
+    } finally {
+      this.suggestionRequest = null;
+      this.suggestButton.textContent = 'Suggest';
+      this.suggestButton.removeAttribute('aria-busy');
     }
   }
 
@@ -611,22 +717,89 @@ export class Workspace {
   }
 
   scanSources(files) {
-    const labels = new Map(), citations = new Map(), entries = [];
+    const labels = new Map(), citations = new Map(), hierarchy = new Map();
     for (const [path, text] of files) {
-      const lines = text.split('\n');
+      const lines = text.replace(/(?<!\\)%[^\n]*/g, '').split('\n');
+      const items = [];
       lines.forEach((line, index) => {
         const location = { path, line: index + 1 };
         for (const m of line.matchAll(/\\label\{([^}]+)\}/g)) if (!labels.has(m[1])) labels.set(m[1], location);
         const cite = line.match(/^\s*@\w+\s*\{\s*([^,]+),/);
         if (cite && !citations.has(cite[1])) citations.set(cite[1], location);
-        const section = line.match(/^\s*\\(part|chapter|section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{(.+?)\}/);
-        if (section) entries.push({ ...location, label: section[2], type: section[1] });
+        const section = line.match(/\\(part|chapter|section|subsection|subsubsection)\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})+)\}/);
+        if (section) items.push({ ...location, label: section[2].replace(/\\[a-zA-Z]+\s*|[{}]/g, ''), type: section[1] });
+        for (const [, include] of line.matchAll(/\\(?:input|include)\s*\{([^}]+)\}/g)) items.push({ include });
       });
+      if (/\.tex$/i.test(path)) hierarchy.set(path, items);
     }
     this.links = { labels, citations };
-    this.outline.replaceChildren(...(entries.length ? entries.map(entry => button(entry.label,
-      () => this.openFile(entry.path, entry.line), 'outline-link ' + entry.type, { title: `${entry.path}:${entry.line}` })) :
-      [empty('No sections found.')]));
+    const visited = new Set(), sections = [];
+    const walk = path => {
+      if (visited.has(path)) return;
+      visited.add(path);
+      for (const item of hierarchy.get(path) || []) {
+        if (!item.include) sections.push(item);
+        else {
+          const include = item.include.endsWith('.tex') ? item.include : item.include + '.tex';
+          const choices = [dirname(this.project.main) + include, dirname(path) + include, include];
+          const target = choices.map(sourcePath).find(candidate => hierarchy.has(candidate));
+          if (target) walk(target);
+        }
+      }
+    };
+    walk(this.project.main);
+    for (const path of hierarchy.keys()) walk(path);
+    this.sections = sections;
+    this.sectionByFile = new Map();
+    for (const entry of sections) {
+      if (!this.sectionByFile.has(entry.path)) this.sectionByFile.set(entry.path, []);
+      this.sectionByFile.get(entry.path).push(entry);
+    }
+    this.paintOutline();
+    if (this.active === this.activeEdit && this.active) this.updateStatus(this.editor.view.state);
+  }
+
+  sectionHits(query) {
+    const terms = query.toLowerCase().trim().split(/\s+/);
+    return this.sections.filter(entry => terms.every(term =>
+      (entry.label + ' ' + entry.path + ' ' + entry.type).toLowerCase().includes(term)));
+  }
+
+  sectionRow(entry, close, showPath = false) {
+    const choose = action => () => { close?.(); action(); };
+    const title = entry.path + ':' + entry.line;
+    const source = button(showPath ? node('span', {}, entry.label, node('small', {}, title)) : entry.label,
+      choose(() => this.openFile(entry.path, entry.line)), 'outline-link ' + entry.type, { title });
+    const row = node('div', { class: 'outline-row', style: '--depth:' + Math.max(0, sectionDepth.indexOf(entry.type) - 1) },
+      source, button('↗', choose(() => this.forward(entry.path, entry.line)), 'outline-pdf', {
+        'aria-label': 'Show ' + entry.label + ' in PDF', title: 'Show section in PDF'
+      }));
+    return row;
+  }
+
+  paintOutline() {
+    const matches = this.sectionHits(this.sectionSearch.value);
+    this.outlineRows = new Map(matches.map(entry => [entry, this.sectionRow(entry)]));
+    this.outline.replaceChildren(...(matches.length ? this.outlineRows.values() : [empty('No sections found.')]));
+    this.outlineRows.get(this.activeSection)?.setAttribute('aria-current', 'location');
+  }
+
+  navigateSections() {
+    const input = node('input', { type: 'search', placeholder: 'Find a chapter, section, or file',
+      'aria-label': 'Find a section', autofocus: true });
+    const results = node('div', { class: 'outline section-results' });
+    const dialog = modal('Go to section', node('div', { class: 'stack' }, input, results));
+    const render = () => {
+      const hits = this.sectionHits(input.value);
+      results.replaceChildren(...(hits.length ? hits.map(entry => this.sectionRow(entry, () => dialog.close(), true)) :
+        [empty('No sections found.')]));
+    };
+    input.addEventListener('input', render);
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter') { event.preventDefault(); results.querySelector('button')?.click(); }
+      if (event.key === 'ArrowDown') { event.preventDefault(); results.querySelector('button')?.focus(); }
+    });
+    render();
   }
 
   renderOutline() {
@@ -634,8 +807,17 @@ export class Workspace {
   }
 
   complete(kind) {
-    const keys = kind === 'label' ? this.links.labels.keys() : kind === 'citation' ? this.links.citations.keys() : Object.keys(this.project.files);
-    return [...keys].map(label => ({ label, type: kind === 'path' ? 'text' : 'variable' }));
+    if (kind === 'label' || kind === 'citation') {
+      const entries = kind === 'label' ? this.links.labels : this.links.citations;
+      return [...entries].map(([label, location]) => ({ label, type: 'variable', detail: baseName(location.path) }));
+    }
+    const pattern = kind === 'includegraphics' ? /\.(?:pdf|png|jpe?g|eps|svg)$/i :
+      /^(?:bibliography|addbibresource)$/.test(kind) ? /\.bib$/i : /\.tex$/i;
+    const trim = /^(?:bibliography|include)$/.test(kind);
+    return Object.keys(this.project.files).filter(path => pattern.test(path) && path !== this.active).map(path => {
+      const label = relativePath(this.project.main || this.active, path);
+      return { label: trim ? label.replace(pattern, '') : label, type: 'text', detail: baseName(path) };
+    });
   }
 
   definition() {
@@ -719,7 +901,8 @@ export class Workspace {
       this.build = await this.performBuild(this.project, 'current', [], clean, message => { this.buildStatus.textContent = message; });
       await this.showBuild(this.build);
     } catch (error) {
-      this.buildStatus.textContent = error.name === 'AbortError' ? 'Canceled' : 'Build unavailable';
+      this.buildStatus.textContent = error.name === 'AbortError' ? 'Canceled' :
+        error.name === 'TimeoutError' ? 'Build timed out' : 'Build unavailable';
       if (error.name !== 'AbortError') this.showError(error);
     } finally {
       this.building = false;
@@ -730,22 +913,30 @@ export class Workspace {
   async showBuild(build) {
     this.buildStatus.textContent = build.success ? `Compiled · ${(build.ms / 1000).toFixed(1)}s` :
       build.lastPdf ? 'Failed · Last good PDF' : 'Compilation failed';
+    this.buildStatus.title = this.buildStatus.textContent;
+    this.buildStatus.dataset.result = build.success ? 'success' : 'error';
     const hash = build.lastPdf;
     if (hash && hash !== this.displayedPdf) {
-      await this.preview.load(build.bytes || await loadBlob(hash));
+      const [bytes, points] = await Promise.all([build.bytes || loadBlob(hash),
+        build.lastSync ? loadBlob(build.lastSync).then(syncLocations).catch(() => []) : []]);
+      await this.preview.load(bytes);
       this.displayedPdf = hash;
-      this.points = [];
-      if (build.lastSync) this.points = await syncLocations(await loadBlob(build.lastSync)).catch(() => []);
+      this.sync = syncIndex(points, this.project);
     }
     const list = diagnostics(build.log, this.project.files, this.project.main);
+    this.logDrawer.querySelector('summary').textContent = build.success ?
+      'Build log · ' + list.filter(issue => issue.severity === 'warning').length + ' warnings' :
+      'Compilation issues · ' + list.filter(issue => issue.severity === 'error').length;
+    const issues = [...list.filter(issue => issue.severity === 'error'), ...list.filter(issue => issue.severity !== 'error')];
     this.log.replaceChildren(node('div', { class: 'row log-actions' },
-      button('Download log', () => download(build.log, 'compile.log', 'text/plain')),
-      button('Fix compilation errors', () => this.assistant.fix(), 'quiet')),
-      ...list.map(issue => button(node('span', {}, node('strong', { class: issue.severity }, issue.severity),
-        ` ${issue.path}:${issue.line} · ${issue.message}`),
-      () => this.openFile(issue.path, issue.line), 'diagnostic')),
-      node('pre', { class: 'raw-log' }, build.log));
-    if (!build.success) this.logDrawer.open = true;
+      !build.success ? button('Fix compilation errors', () => this.assistant.fix()) : null,
+      button('Download log', () => download(build.log, 'compile.log', 'text/plain'), 'quiet')),
+      ...issues.slice(0, 12).map(issue => button(node('span', {}, node('strong', { class: issue.severity }, issue.severity),
+        ` ${baseName(issue.path)}:${issue.line} · ${issue.message}`),
+      () => this.openFile(issue.path, issue.line), 'diagnostic', { title: issue.path + ':' + issue.line })),
+      node('details', { class: 'full-log' }, node('summary', {}, 'Full compiler output'),
+        node('pre', { class: 'raw-log' }, build.log)));
+    this.logDrawer.open = !build.success;
   }
 
   async downloadPdf() {
@@ -760,24 +951,25 @@ export class Workspace {
     catch (error) { this.showError(error); }
   }
 
-  forward() {
+  forward(path = this.active, line = this.editor.selection().line) {
     if (!this.preview.pdf) return notice('Compile the document first.');
-    const { line } = this.editor.selection();
-    const locations = this.points.filter(point => point.path === this.active || point.path.endsWith('/' + this.active));
-    locations.sort((a, b) => Math.abs(a.line - line) - Math.abs(b.line - line));
-    if (!locations.length) return notice('No SyncTeX location for this source.');
+    const locations = this.sync.byFile.get(path);
+    if (!locations?.length) return notice('No SyncTeX location for this file in the PDF.');
+    const score = point => Math.abs(point.line - line) * 2 + Number(point.line < line);
+    const target = locations.reduce((best, point) => score(point) < score(best) ? point : best);
     this.selectPanel('pdf');
-    this.preview.target(locations[0]).catch(error => this.showError(error));
+    this.preview.target(target).catch(error => this.showError(error));
   }
 
   inverse(location) {
-    const distance = point => Math.abs(point.y - location.y) + .25 * Math.abs(point.x - location.x);
-    const paths = Object.keys(this.project.files);
-    const locations = this.points.filter(point => point.page === location.page)
-      .map(point => ({ ...point, path: paths.find(path => point.path === path || point.path.endsWith('/' + path)) }))
-      .filter(point => point.path);
-    locations.sort((a, b) => distance(a) - distance(b));
-    if (locations.length) this.openFile(locations[0].path, locations[0].line);
+    this.preview.pickSource = false;
+    this.pickSource.setAttribute('aria-pressed', 'false');
+    this.pdfArea.classList.remove('pick-source');
+    const locations = this.sync.byPage.get(location.page);
+    if (!locations?.length) return notice('No SyncTeX location for this page.');
+    const score = point => Math.abs(point.y - location.y) + .35 * Math.abs(point.x - location.x);
+    const target = locations.reduce((best, point) => score(point) < score(best) ? point : best);
+    this.openFile(target.path, target.line);
   }
 
   async checkpoint() {
