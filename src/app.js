@@ -1,3 +1,4 @@
+import { icon } from './icons.js';
 import { ask, backup, button, confirmAction, download, importProject, makeZip, menu, modal, node, notice, request, restoreBackup, timestamp } from './client.js';
 import { defaults, inferMain } from './shared.js';
 import { choices, makeTemplate } from './templates.js';
@@ -12,7 +13,7 @@ let listSort = 'recent';
 let query = '';
 let routeToken = 0;
 
-const logo = (open = home) => button(node('span', { class: 'brand' }, node('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '✳'), brand),
+const logo = (open = home) => button(node('span', { class: 'brand' }, node('span', { class: 'brand-mark', 'aria-hidden': 'true' }, icon('mark', 25)), brand),
   open, 'logo-button', { 'aria-label': 'KaleidoScope projects' });
 
 async function loadSettings() {
@@ -143,7 +144,7 @@ function projectList(projects, container) {
     listSort === 'updated' ? b.updated - a.updated : b.opened - a.opened);
   if (!filtered.length) {
     container.replaceChildren(node('div', { class: 'empty-projects' },
-      node('span', { class: 'empty-icon', 'aria-hidden': 'true' }, '▤'),
+      node('span', { class: 'empty-icon', 'aria-hidden': 'true' }, icon('pdf', 32)),
       node('h2', {}, query ? 'No matching projects' : listFilter === 'active' ? 'Start a manuscript' : 'No projects here'),
       node('p', { class: 'subtle' }, query ? 'Try another search.' : listFilter === 'active' ?
         'Create a project from a scientific template or import an existing LaTeX ZIP.' : ''),

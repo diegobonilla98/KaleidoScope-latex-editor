@@ -1,3 +1,4 @@
+import { icon } from './icons.js';
 import { ask, button, confirmAction, download, listDrafts, loadBlob, loadText, makeZip, menu, modal, node, notice,
   pool, removeDraft, request, timestamp, upload, writeDraft } from './client.js';
 import { compileProject, diagnostics, stopCompiler, syncIndex, syncLocations } from './compile.js';
@@ -11,6 +12,7 @@ const pdfTypes = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp
   svg: 'image/svg+xml', gif: 'image/gif', pdf: 'application/pdf' };
 const engineLabels = ['pdfLaTeX', 'XeLaTeX', 'LuaLaTeX'];
 const baseName = path => path.split('/').at(-1);
+const generatedFile = path => /\.(?:aux|log|toc|lof|lot|fls|fdb_latexmk|blg|synctex(?:\.gz)?)(?:\s+\d+)?$/i.test(path);
 const empty = text => node('div', { class: 'pane-empty' }, text);
 const panel = (label, ...actions) => node('div', { class: 'panel-head' },
   node('h2', {}, label), node('div', { class: 'row' }, actions));
@@ -111,8 +113,11 @@ export class Workspace {
     this.assetHost = node('div', { class: 'asset-host' }, empty('Choose or create a source file.'));
     this.editorFoot = node('div', { class: 'editor-footer' }, node('span', {}, 'Select a source file'));
     this.inline = node('div', { class: 'inline-tools', hidden: true });
-    this.pdfArea = node('div', { class: 'pdf-area' }, empty('Compile the main document to see its PDF.'));
+    this.pdfArea = node('div', { class: 'pdf-area' }, node('div', { class: 'preview-placeholder' },
+      icon('pdf', 40), node('h3', {}, 'PDF preview'), node('p', {}, 'Compile your manuscript to read it here.'),
+      button('Compile manuscript', () => this.compile())));
     this.pageLabel = node('input', { class: 'pdf-page-number', type: 'number', min: 1, disabled: true, 'aria-label': 'PDF page' });
+    this.pdfNav = node('div', { class: 'pdf-nav row', hidden: true });
     this.pageTotal = node('span', { class: 'page-count' }, '—');
     this.pageLabel.addEventListener('change', () => this.preview.jump(Number(this.pageLabel.value)));
     this.pageLabel.addEventListener('keydown', event => { if (event.key === 'Enter') this.pageLabel.blur(); });
@@ -149,32 +154,40 @@ export class Workspace {
       ['New file', () => this.newFile()], ['New folder', () => this.newFolder()],
       ['Upload files', () => this.pickFiles()], ['Upload folder', () => this.pickFiles(true)]
     ]);
+    this.generatedToggle = button('', () => {
+      this.showGenerated = !this.showGenerated;
+      this.renderTree();
+    }, 'generated-toggle');
     this.left = node('aside', { class: 'work-panel files-panel' },
-      panel('Files', fileActions, button('Search', () => this.search(), 'quiet')), this.fileTree,
+      panel('Files', fileActions, button('Search', () => this.search(), 'quiet')), this.fileTree, this.generatedToggle,
       node('details', { class: 'outline-drawer', open: true }, node('summary', {}, 'Outline'),
         node('div', { class: 'outline-filter' }, this.sectionSearch), this.outline));
     this.source = node('section', { class: 'work-panel source-panel', 'aria-label': 'Source editor' },
       this.tabBar, this.writerTools, this.editorHost, this.assetHost, this.inline, this.suggestionTray, this.editorFoot);
+    this.pdfNav.append(button('‹', () => this.preview.turn(-1), 'icon', { 'aria-label': 'Previous page' }),
+      this.pageLabel, this.pageTotal, button('›', () => this.preview.turn(1), 'icon', { 'aria-label': 'Next page' }),
+      node('span', { class: 'spacer' }), this.pickSource, button('−', () => this.preview.scale(-.15), 'icon', { 'aria-label': 'Zoom out' }),
+      button('+', () => this.preview.scale(.15), 'icon', { 'aria-label': 'Zoom in' }));
     this.pdf = node('section', { class: 'work-panel pdf-panel', 'aria-label': 'Compiled PDF' },
-      panel('PDF preview', this.buildStatus, menu('PDF', [['Download PDF', () => this.downloadPdf()],
+      panel('PDF preview', button(this.project.engine, () => this.compileSettings(), 'engine-label', { title: 'Compilation settings' }), this.buildStatus, menu('PDF', [['Download PDF', () => this.downloadPdf()],
         ['Download SyncTeX', () => this.downloadSync()], ['Locate source in PDF', () => this.forward()]])),
       this.pdfArea,
-      node('div', { class: 'pdf-nav row' }, button('‹', () => this.preview.turn(-1), 'icon', { 'aria-label': 'Previous page' }),
-        this.pageLabel, this.pageTotal, button('›', () => this.preview.turn(1), 'icon', { 'aria-label': 'Next page' }),
-        node('span', { class: 'spacer' }), this.pickSource, button('−', () => this.preview.scale(-.15), 'icon', { 'aria-label': 'Zoom out' }),
-        button('+', () => this.preview.scale(.15), 'icon', { 'aria-label': 'Zoom in' })),
+      this.pdfNav,
       this.logDrawer);
     this.panes = {
       files: this.left, source: this.source, pdf: this.pdf, assistant: this.assistant.root
     };
     this.grid = node('div', { class: 'work-grid', 'data-mobile': 'source' });
     this.activePane = 'source';
-    const collapsed = this.settings.hiddenPanels ?? [];
+    const collapsed = this.settings.hiddenPanels ?? ['assistant'];
     this.hidden = new Set(collapsed);
     const panelButtons = node('nav', { class: 'panel-tabs', 'aria-label': 'Workspace panels' });
     const panels = [['files', 'Files'], ['source', 'Editor'], ['pdf', 'PDF'], ['assistant', 'Assistant']];
-    for (const [key, label] of panels) panelButtons.append(button(label, () => this.selectPanel(key, true), '', { 'data-pane': key }));
+    for (const [key, label] of panels) panelButtons.append(button(node('span', { class: 'rail-item' }, icon(key), label), () => this.selectPanel(key, true), '', { 'data-pane': key }));
     this.panelButtons = panelButtons;
+    this.desktop = matchMedia('(min-width: 1050px)');
+    this.onBreakpoint = () => this.layout();
+    this.desktop.addEventListener('change', this.onBreakpoint);
     const projectMenu = menu('Project', [
       ['Main document and engine', () => this.compileSettings()],
       ['Clean compile', () => this.compile(true)],
@@ -186,12 +199,11 @@ export class Workspace {
     ]);
     this.root.replaceChildren(node('div', { class: 'workspace' },
       node('header', { class: 'work-header' },
-        node('div', { class: 'work-title row' }, button('✳', this.hooks.back, 'home-icon', { 'aria-label': 'All projects' }),
+        node('div', { class: 'work-title row' }, button(icon('mark', 25), this.hooks.back, 'home-icon', { 'aria-label': 'All projects' }),
           node('h1', { title: this.project.title }, this.project.title), this.saveStatus),
         node('div', { class: 'row work-actions' }, button('History', () => showHistory(this), 'desktop-only'), projectMenu, this.compileButton)),
-      node('div', { class: 'work-tools' }, panelButtons,
-        node('span', { class: 'engine-label' }, this.project.engine)),
-      this.grid));
+      node('div', { class: 'work-body' }, node('div', { class: 'work-tools' }, panelButtons,
+        button(icon('settings'), this.hooks.settings, 'rail-settings', { 'aria-label': 'Workspace settings', title: 'Workspace settings' })), this.grid)));
     this.editor = buildEditor(this.editorHost, {
       dark: this.settings.theme === 'dark', shortcut: this.settings.compileShortcut,
       compile: () => this.compile(), save: () => this.flush(), changed: value => this.changed(value),
@@ -211,11 +223,12 @@ export class Workspace {
   }
 
   layout() {
-    const sizes = { files: 193, pdf: 33, assistant: 255, ...this.settings.panelSizes };
-    const columns = { files: `${sizes.files}px`, source: 'minmax(260px,1fr)',
-      pdf: `minmax(250px,${sizes.pdf}%)`, assistant: `${sizes.assistant}px` };
-    const visible = Object.keys(this.panes).filter(name => !this.hidden.has(name));
-    const desktop = matchMedia('(min-width: 1050px)').matches;
+    const sizes = { files: 205, pdf: 39, assistant: 280, ...this.settings.panelSizes };
+    if (!this.hidden.has('assistant') && !this.hidden.has('files')) sizes.pdf = Math.min(sizes.pdf, 34);
+    const columns = { files: `min(${sizes.files}px, 19%)`, source: 'minmax(0,1fr)',
+      pdf: `minmax(200px,${sizes.pdf}%)`, assistant: `min(${sizes.assistant}px, 22%)` };
+    const visible = Object.keys(this.panes).filter(name => this.focusMode ? name === 'source' : !this.hidden.has(name));
+    const desktop = this.desktop.matches;
     this.grid.replaceChildren();
     const widths = [];
     for (const key of visible) {
@@ -224,11 +237,12 @@ export class Workspace {
         const separator = node('div', { class: 'splitter', role: 'separator', tabindex: 0,
           'aria-label': `Resize ${sizingPane} panel`, 'aria-orientation': 'vertical' });
         const resize = delta => {
-          if (sizingPane === 'pdf') sizes.pdf = Math.max(23, Math.min(60, sizes.pdf - delta * 100 / this.grid.clientWidth));
+          if (sizingPane === 'pdf') sizes.pdf = Math.max(23, Math.min(visible.length === 4 ? 34 : 60, sizes.pdf - delta * 100 / this.grid.clientWidth));
           else sizes[sizingPane] = Math.max(160, Math.min(435, sizes[sizingPane] + delta * (sizingPane === 'files' ? 1 : -1)));
           this.settings.panelSizes = sizes;
           const index = visible.indexOf(sizingPane) * 2;
-          widths[index] = sizingPane === 'pdf' ? `minmax(250px,${sizes.pdf}%)` : `${sizes[sizingPane]}px`;
+          widths[index] = sizingPane === 'pdf' ? `minmax(200px,${sizes.pdf}%)` :
+            `min(${sizes[sizingPane]}px, ${sizingPane === 'files' ? 19 : 22}%)`;
           this.grid.style.gridTemplateColumns = widths.join(' ');
         };
         separator.addEventListener('pointerdown', event => {
@@ -254,26 +268,34 @@ export class Workspace {
       widths.push(columns[key]);
     }
     if (!desktop) {
-      for (const key of Object.keys(this.panes)) if (this.hidden.has(key)) this.grid.append(this.panes[key]);
+      for (const key of Object.keys(this.panes)) if (!visible.includes(key)) this.grid.append(this.panes[key]);
     }
     this.grid.style.gridTemplateColumns = widths.join(' ');
     this.grid.dataset.mobile = this.activePane;
     for (const item of this.panelButtons.children) {
-      const state = desktop ? !this.hidden.has(item.dataset.pane) : this.activePane === item.dataset.pane;
+      const state = desktop ? (item.dataset.pane === 'source' ? Boolean(this.focusMode) : visible.includes(item.dataset.pane)) : this.activePane === item.dataset.pane;
+      item.title = desktop ? item.dataset.pane === 'source' ? (state ? 'Restore split view' : 'Focus the editor') :
+        (state ? 'Hide ' : 'Show ') + item.textContent : item.textContent;
       item.classList.toggle('selected', state);
       item.setAttribute('aria-pressed', String(state));
     }
   }
 
   selectPanel(key, toggle = false) {
+    const previousPane = this.activePane;
     this.activePane = key;
-    const desktop = matchMedia('(min-width: 1050px)').matches;
-    if (desktop && toggle && key !== 'source') {
+    const desktop = this.desktop.matches;
+    if (!toggle && (desktop ? !this.hidden.has(key) && (!this.focusMode || key === 'source') : previousPane === key)) return;
+    if (desktop && toggle && key === 'source') this.focusMode = !this.focusMode;
+    else if (desktop && this.focusMode && key !== 'source') {
+      this.focusMode = false;
+      this.hidden.delete(key);
+    } else if (desktop && toggle && key !== 'source') {
       if (this.hidden.has(key)) this.hidden.delete(key);
       else this.hidden.add(key);
       this.settings.hiddenPanels = [...this.hidden];
       this.saveLayout();
-    } else if (this.hidden.has(key)) this.hidden.delete(key);
+    } else if (desktop && this.hidden.has(key)) this.hidden.delete(key);
     this.layout();
     if (key === 'pdf' && this.preview.pdf) this.preview.fit();
   }
@@ -292,6 +314,7 @@ export class Workspace {
 
   status(message, alert = false) {
     this.saveStatus.textContent = message;
+    this.saveStatus.dataset.saved = String(message === 'Saved');
     this.saveStatus.classList.toggle('alert', alert);
   }
 
@@ -300,6 +323,7 @@ export class Workspace {
     if (!path) return;
     const draft = { project: this.project.id, path, base: this.dirty.get(path)?.base ?? this.project.files[path]?.hash, content };
     this.dirty.set(path, draft);
+    this.markPreviewStale();
     this.sources.set(path, { hash: 'draft', content });
     writeDraft(draft).catch(() => this.status('Local recovery unavailable', true));
     if (!this.conflicted) this.status(navigator.onLine ? 'Unsaved changes' : 'Offline · Draft saved');
@@ -379,6 +403,7 @@ export class Workspace {
     this.assistant.stop();
     this.suggestionRequest?.abort();
     this.preview.close();
+    this.desktop.removeEventListener('change', this.onBreakpoint);
     this.editor.view.destroy();
     this.assetPreview?.close();
     if (this.assetUrl) URL.revokeObjectURL(this.assetUrl);
@@ -390,6 +415,7 @@ export class Workspace {
 
   async replaceProject(project, open = this.active) {
     this.project = project;
+    this.markPreviewStale();
     this.sources.clear();
     for (const path of this.tabs) this.editor.forget(path);
     this.active = '';
@@ -397,7 +423,7 @@ export class Workspace {
     this.tabs = this.tabs.filter(path => Object.hasOwn(project.files, path));
     this.renderTree();
     this.renderTabs();
-    this.root.querySelector('.engine-label').textContent = this.project.engine;
+    this.pdf.querySelector('.engine-label').textContent = this.project.engine;
     this.status('Saved');
     if (open && Object.hasOwn(project.files, open)) await this.openFile(open);
     else if (project.main) await this.openFile(project.main);
@@ -504,7 +530,14 @@ export class Workspace {
       });
     };
     for (const path of this.project.directories ?? []) add(path, true);
-    for (const path of Object.keys(this.project.files)) add(path, false);
+    const paths = Object.keys(this.project.files);
+    const generated = paths.filter(generatedFile).length;
+    this.generatedToggle.hidden = generated === 0;
+    this.generatedToggle.textContent = (this.showGenerated ? 'Hide' : 'Show') + ' generated files (' + generated + ')';
+    this.generatedToggle.setAttribute('aria-pressed', String(Boolean(this.showGenerated)));
+    for (const path of paths) {
+      if (this.showGenerated || path === this.active || !generatedFile(path)) add(path, false);
+    }
     const display = (directory, level) => [...directory.children.values()]
       .sort((a, b) => Number(b.folders) - Number(a.folders) || a.name.localeCompare(b.name)).flatMap(entry => {
         const row = node('div', { class: 'file-row' + (this.active === entry.path ? ' active' : '') });
@@ -527,10 +560,10 @@ export class Workspace {
           catch (error) { this.showError(error); }
         }]);
         row.append(button(node('span', {}, node('span', { class: 'tree-icon', 'aria-hidden': 'true' },
-          entry.folders ? collapsed ? '▸' : '▾' : entry.path === this.project.main ? '◆' : '·'), entry.name),
+          icon(entry.folders ? collapsed ? 'files' : 'folderOpen' : 'file', 15)), entry.name),
         entry.folders ? toggle : () => this.openFile(entry.path), 'tree-button', {
           title: entry.path, 'aria-expanded': entry.folders ? String(!collapsed) : null
-        }), menu('···', actions));
+        }), menu('···', actions, 'Actions for ' + entry.path));
         return [row, ...(entry.folders && !collapsed ? display(entry, level + 1) : [])];
       });
     this.fileTree.replaceChildren(...(tree.children.size ? display(tree, 0) : [empty('No project files yet.')]));
@@ -640,9 +673,12 @@ export class Workspace {
       this.outline.querySelector('[aria-current]')?.removeAttribute('aria-current');
       this.outlineRows?.get(this.activeSection)?.setAttribute('aria-current', 'location');
     }
-    this.editorFoot.replaceChildren(node('span', {}, `Ln ${line.number}, Col ${selection.head - line.from + 1}`),
-      this.sectionTitle,
-      button('Find in PDF', () => this.forward(), 'quiet', { title: 'Find the current source line in the PDF' }));
+    if (this.sectionTitle.parentNode !== this.editorFoot) {
+      this.cursorPosition = node('span');
+      this.editorFoot.replaceChildren(this.cursorPosition, this.sectionTitle,
+        button('Find in PDF', () => this.forward(), 'quiet', { title: 'Find the current source line in the PDF' }));
+    }
+    this.cursorPosition.textContent = `Ln ${line.number}, Col ${selection.head - line.from + 1}`;
     if (selection.empty && this.inline.hidden) return;
     this.inline.hidden = selection.empty;
     if (!selection.empty && !this.inline.childNodes.length) {
@@ -907,18 +943,28 @@ export class Workspace {
       if (this.mutation) await this.mutation;
       if (!await this.flush()) throw new Error('Resolve the save conflict or restore connectivity before compiling.');
       if (!this.project.main) throw new Error('Select a main LaTeX file before compiling.');
+      this.compileButton.dataset.busy = '';
       this.compileButton.textContent = 'Cancel';
       this.selectPanel('pdf');
       this.build = await this.performBuild(this.project, 'current', [], clean, message => { this.buildStatus.textContent = message; });
       await this.showBuild(this.build);
     } catch (error) {
+      this.buildStatus.dataset.result = 'error';
       this.buildStatus.textContent = error.name === 'AbortError' ? 'Canceled' :
         error.name === 'TimeoutError' ? 'Build timed out' : 'Build unavailable';
       if (error.name !== 'AbortError') this.showError(error);
     } finally {
       this.building = false;
+      delete this.compileButton.dataset.busy;
       this.compileButton.textContent = 'Compile';
     }
+  }
+
+  markPreviewStale() {
+    if (!this.displayedPdf || this.building || this.buildStatus.dataset.result !== 'success') return;
+    this.buildStatus.dataset.result = 'stale';
+    this.buildStatus.textContent = 'Source changed';
+    this.buildStatus.title = 'Compile to update the PDF';
   }
 
   async showBuild(build) {
@@ -931,6 +977,7 @@ export class Workspace {
       const [bytes, points] = await Promise.all([build.bytes || loadBlob(hash),
         build.lastSync ? loadBlob(build.lastSync).then(syncLocations).catch(() => []) : []]);
       await this.preview.load(bytes);
+      this.pdfNav.hidden = false;
       this.displayedPdf = hash;
       this.sync = syncIndex(points, this.project);
     }
@@ -948,6 +995,11 @@ export class Workspace {
       node('details', { class: 'full-log' }, node('summary', {}, 'Full compiler output'),
         node('pre', { class: 'raw-log' }, build.log)));
     this.logDrawer.open = !build.success;
+    if (build.success && (this.dirty.size || (build.rev != null && build.rev !== this.project.rev))) {
+      this.buildStatus.dataset.result = 'stale';
+      this.buildStatus.textContent = 'Source changed';
+      this.buildStatus.title = 'Compile to update the PDF';
+    }
   }
 
   async downloadPdf() {

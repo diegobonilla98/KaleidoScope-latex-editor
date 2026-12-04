@@ -100,6 +100,8 @@ export function buildEditor(parent, hooks) {
   return {
     view,
     configure(dark, shortcut) {
+      hooks.dark = dark;
+      hooks.shortcut = shortcut;
       view.dispatch({ effects: [theme.reconfigure(dark ? oneDark : []), shortcuts.reconfigure(bindings(shortcut))] });
     },
     open(path, content, previous, latexMode) {
@@ -115,7 +117,9 @@ export function buildEditor(parent, hooks) {
         latexLanguage.data.of({ autocomplete: assistCompletion }),
         latexLanguage.data.of({ autocomplete: completeCommand })
       ] : []) }).state;
-      view.setState(state);
+      view.setState(state.update({ effects: [
+        theme.reconfigure(hooks.dark ? oneDark : []), shortcuts.reconfigure(bindings(hooks.shortcut))
+      ] }).state);
     },
     forget(path) { states.delete(path); },
     format(command) { format(view, command); view.focus(); },

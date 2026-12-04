@@ -236,8 +236,23 @@ export function notice(message, isError = false) {
   setTimeout(() => status.remove(), isError ? 12000 : 4500);
 }
 
-export function menu(title, entries) {
-  const details = node('details', { class: 'menu' }, node('summary', {}, title));
+document.addEventListener('click', event => {
+  for (const opened of document.querySelectorAll('details.menu[open]')) {
+    if (!opened.contains(event.target)) opened.open = false;
+  }
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  const opened = document.activeElement?.closest('details.menu[open]');
+  if (!opened) return;
+  event.preventDefault();
+  opened.open = false;
+  opened.querySelector('summary').focus();
+});
+
+export function menu(title, entries, accessibleName) {
+  const details = node('details', { class: 'menu' }, node('summary', { 'aria-label': accessibleName }, title));
   const list = node('div', { class: 'menu-list' });
   for (const [label, action] of entries) list.append(button(label, event => {
     details.open = false;
@@ -250,7 +265,7 @@ export function menu(title, entries) {
 export function modal(title, content, wide = false) {
   const previous = document.querySelector('#dialog');
   if (previous.open) previous.close();
-  const dialog = node('dialog', { id: 'dialog', class: wide ? 'wide' : '' });
+  const dialog = node('dialog', { id: 'dialog', class: wide ? 'wide' : '', 'aria-label': title });
   previous.replaceWith(dialog);
   dialog.replaceChildren(node('header', {}, node('h2', {}, title),
     button('×', () => dialog.close(), 'icon', { 'aria-label': 'Close dialog' })), content);

@@ -189,7 +189,7 @@ export function normalizePreferences(input) {
   }
   if (typeof input.model === 'string' && /^[a-z0-9.-]{1,60}$/.test(input.model)) settings.model = input.model;
   settings.hiddenPanels = Array.isArray(input.hiddenPanels) ?
-    [...new Set(input.hiddenPanels.filter(name => ['files', 'pdf', 'assistant'].includes(name)))] : [];
+    [...new Set(input.hiddenPanels.filter(name => ['files', 'pdf', 'assistant'].includes(name)))] : ['assistant'];
   const supplied = input.panelSizes;
   if (supplied && typeof supplied === 'object') {
     settings.panelSizes = {
