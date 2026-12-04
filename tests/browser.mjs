@@ -15,6 +15,14 @@ const page = await context.newPage();
 const output = [];
 const problems = [];
 page.on('pageerror', error => problems.push(error.message));
+page.on('requestfailed', request => {
+  if (new URL(request.url()).pathname.startsWith('/compiler/')) console.log('Compiler request failed', request.url(), request.failure()?.errorText);
+});
+page.on('response', response => {
+  if (response.status() >= 400 && new URL(response.url()).pathname.startsWith('/compiler/')) {
+    console.log('Compiler response', response.status(), response.url());
+  }
+});
 
 async function begin(name, template) {
   await page.goto(origin);
@@ -35,7 +43,7 @@ async function compile(label, succeed = true) {
   const log = await page.locator('.raw-log').first().textContent({ timeout: 1000 }).catch(() => '');
   const toast = await page.locator('#notifications').innerText();
   output.push({ label, status, wallSeconds: (Date.now() - started) / 1000,
-    diagnostics: succeed && status.startsWith('Compiled') ? undefined : (log || toast).slice(-1800) });
+    diagnostics: succeed && status.startsWith('Compiled') ? undefined : (toast + '\n' + log.slice(-1600)).trim() });
   console.log(JSON.stringify(output.at(-1)));
   if (succeed) {
     assert.match(status, /^Compiled/);
@@ -98,9 +106,13 @@ async function change(text, end = false) {
 }
 
 try {
-  await begin('Acceptance · Article', 'article');
-  await compile('Article first build');
-  await compile('Article warm build');
+  const templatesOnly = Boolean(process.env.KALEIDOSCOPE_TEST_TEMPLATES_ONLY);
+  if (!templatesOnly && !process.env.KALEIDOSCOPE_TEST_MULTIFILE_ONLY) {
+    await begin('Acceptance · Article', 'article');
+    await compile('Article first build');
+    await compile('Article warm build');
+  } else await page.goto(origin);
+  if (!templatesOnly) {
   const archive = await fixture();
   await importZip('Acceptance · Multi-file regression', archive);
   await compile('Multi-file PNG, equations, table, BibTeX, TikZ, PGFPlots, appendix');
@@ -122,6 +134,7 @@ try {
   await mobile.keyboard.insertText('% second session\n');
   await mobile.getByRole('button', { name: 'Draft conflict', exact: true }).waitFor();
   await page.reload();
+  await page.locator('.cm-content').getByText('% browser-autosave', { exact: true }).waitFor();
   assert.match(await page.locator('.cm-content').textContent(), /browser-autosave/);
   await change('\\UnrecognizedCompilerCheck\n');
   await page.getByRole('button', { name: 'Saved', exact: true }).waitFor();
@@ -144,6 +157,7 @@ try {
   await compile('Reimported source ZIP');
   await page.screenshot({ path: join(directory, 'desktop.png') });
   await mobile.screenshot({ path: join(directory, 'mobile.png') });
+  }
   for (const [choice, name] of [['ieee', 'IEEE'], ['cvpr', 'CVPR'], ['neurips', 'NeurIPS']]) {
     try {
       await begin('Acceptance · ' + name, choice);

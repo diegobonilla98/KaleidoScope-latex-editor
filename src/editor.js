@@ -87,8 +87,11 @@ export class PdfPreview {
 
   async load(bytes) {
     const pending = getDocument({ data: bytes.slice(), isEvalSupported: false, useSystemFonts: true });
-    const pdf = await pending.promise;
-    if (this.pdf) await this.pdf.destroy();
+    let pdf;
+    try { pdf = await pending.promise; }
+    catch (error) { await pending.destroy().catch(() => {}); throw error; }
+    if (this.task) await this.task.destroy();
+    this.task = pending;
     this.pdf = pdf;
     this.page = Math.min(this.page, pdf.numPages);
     await this.render();
@@ -154,7 +157,8 @@ export class PdfPreview {
 
   close() {
     this.generation++;
-    this.pdf?.destroy();
+    this.task?.destroy().catch(() => {});
+    this.task = null;
     this.pdf = null;
   }
 }

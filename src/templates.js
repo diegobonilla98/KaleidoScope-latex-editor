@@ -1,25 +1,17 @@
 import { importProject, pool, upload } from './client.js';
 import { inferMain } from './shared.js';
+import ieeeClass from './vendor/ieeetran/IEEEtran.cls';
+import ieeeBibliography from './vendor/ieeetran/IEEEtran.bst';
+import ieeeLicense from './vendor/ieeetran/LPPL.txt';
 
 export const choices = [
   ['article', 'Research article'],
   ['ieee', 'IEEE conference'],
   ['cvpr', 'CVPR 2027 author kit'],
   ['neurips', 'NeurIPS 2026 author kit'],
-  ['acm', 'ACM proceedings'],
-  ['springer', 'Springer LNCS'],
-  ['elsevier', 'Elsevier article'],
   ['arxiv', 'arXiv preprint'],
   ['blank', 'Blank project']
 ];
-
-const classes = {
-  ieee: String.raw`\documentclass[conference]{IEEEtran}`,
-  acm: String.raw`\documentclass[sigconf,nonacm]{acmart}`,
-  springer: String.raw`\documentclass[runningheads]{llncs}`,
-  elsevier: String.raw`\documentclass[preprint]{elsarticle}`
-};
-const bibStyles = { ieee: 'IEEEtran', acm: 'ACM-Reference-Format', springer: 'splncs04', elsevier: 'elsarticle-num' };
 
 export async function makeTemplate(choice, onProgress) {
   if (choice === 'blank') return { files: {}, directories: [], main: '' };
@@ -36,20 +28,21 @@ export async function makeTemplate(choice, onProgress) {
     }
     return { files, directories, main: choice === 'neurips' && files['neurips_2026.tex'] ? 'neurips_2026.tex' : inferMain(files) };
   }
-  const classCommand = classes[choice] || String.raw`\documentclass[11pt]{article}`;
+  const classCommand = choice === 'ieee' ? String.raw`\documentclass[conference]{IEEEtran}` : String.raw`\documentclass[11pt]{article}`;
   const sources = {
     'main.tex': String.raw`${classCommand}
 \usepackage{amsmath,amssymb,graphicx,booktabs}
 \title{Research manuscript}
-\author{${choice === 'acm' ? 'Author' : 'Your Name'}}
+\author{Your Name}
 \date{}
 \begin{document}
-${choice === 'elsevier' ? '\\begin{frontmatter}\n\\title{Research manuscript}\n\\author{Your Name}\n\\begin{abstract}\nState the research question and contribution.\n\\end{abstract}\n\\end{frontmatter}' :
-    choice === 'acm' ? '\\begin{abstract}\nState the research question and contribution.\n\\end{abstract}\n\\maketitle' :
-      '\\maketitle\n\\begin{abstract}\nState the research question and contribution.\n\\end{abstract}'}
+\maketitle
+\begin{abstract}
+State the research question and contribution.
+\end{abstract}
 \input{sections/method}
 \input{sections/results}
-\bibliographystyle{${bibStyles[choice] || 'plain'}}
+\bibliographystyle{${choice === 'ieee' ? 'IEEEtran' : 'plain'}}
 \bibliography{references}
 \appendix
 \input{sections/appendix}
@@ -71,6 +64,9 @@ Record additional experimental settings and derivations.
 `,
     'references.bib': ''
   };
+  if (choice === 'ieee') Object.assign(sources, {
+    'IEEEtran.cls': ieeeClass, 'IEEEtran.bst': ieeeBibliography, 'IEEEtran-LPPL.txt': ieeeLicense
+  });
   const entries = Object.entries(sources);
   const files = Object.fromEntries(await pool(entries, async ([path, value]) => [path, await upload(value, true)]));
   return { files, directories: ['sections'], main: 'main.tex' };

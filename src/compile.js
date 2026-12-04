@@ -8,6 +8,26 @@ let runner;
 let current;
 let reportProgress;
 let lastProgress;
+let collection;
+
+function prepare(collectionName) {
+  if (runner && collection === collectionName) return runner;
+  runner?.terminate();
+  collection = collectionName;
+  const bundle = `${base}/texlive-${collection}.js`;
+  runner = new BusyTexRunner({
+    busytexBasePath: base, initRetries: 0,
+    preloadDataPackages: [bundle],
+    catalogDataPackages: [],
+    onDownloadProgress: ({ percent }) => {
+      const progress = Math.round(percent);
+      if (progress === lastProgress) return;
+      lastProgress = progress;
+      reportProgress?.(`Preparing TeX Live · ${progress}%`);
+    }
+  });
+  return runner;
+}
 
 export function stopCompiler() {
   const active = current;
@@ -29,18 +49,6 @@ export async function compileProject(project, onProgress, clean = false) {
     runner.terminate();
     runner = null;
   }
-  runner ??= new BusyTexRunner({
-    busytexBasePath: base, initRetries: 0,
-    preloadDataPackages: [base + '/texlive-recommended.js'],
-    catalogDataPackages: [base + '/texlive-recommended.js', base + '/texlive-extra.js'],
-    onDownloadProgress: ({ percent }) => {
-      const progress = Math.round(percent);
-      if (progress === lastProgress) return;
-      lastProgress = progress;
-      reportProgress?.(`Preparing TeX Live · ${progress}%`);
-    }
-  });
-  const active = runner;
   const start = performance.now();
   const cancelled = new Promise((_, reject) => {
     abort.signal.addEventListener('abort', () => reject(new DOMException('Compilation canceled.', 'AbortError')), { once: true });
@@ -50,30 +58,41 @@ export async function compileProject(project, onProgress, clean = false) {
   }, 240000);
   const job = async () => {
     onProgress?.('Loading project and TeX Live…');
-    const [files] = await Promise.all([
-      pool(Object.entries(project.files), async ([path, entry]) => {
-        const content = await loadBlob(entry.hash);
-        return { path, content: path === project.main || textFile(path) ? new TextDecoder().decode(content) : content };
-      }),
-      active.initialize()
-    ]);
-    abort.signal.throwIfAborted();
-    onProgress?.('Running LaTeX and bibliography passes…');
-    const main = files.find(file => file.path === project.main);
-    const compiler = new engine[project.engine](active);
-    const result = await compiler.compile({
-      input: main.content, mainTexPath: main.path, additionalFiles: files.filter(file => file !== main),
-      shellEscape: false, verbose: 'info'
+    const files = await pool(Object.entries(project.files), async ([path, entry]) => {
+      const content = await loadBlob(entry.hash);
+      return { path, content: path === project.main || textFile(path) ? new TextDecoder().decode(content) : content };
     });
-    const log = result.logs?.flatMap(entry => [entry.cmd, entry.log || entry.stdout, entry.stderr, entry.missfontlog])
-      .filter(Boolean).join('\n\n') || result.log || '';
-    return { ...result, log, ms: performance.now() - start };
+    const main = files.find(file => file.path === project.main);
+    const heavy = files.some(file => typeof file.content === 'string' &&
+      /\\(?:documentclass|usepackage)(?:\[[^\]]*\])?\{[^}]*\b(?:acmart|llncs|elsarticle|pgfplots|biblatex)\b/.test(file.content));
+    const selected = heavy || collection === 'extra' && runner ? 'extra' : 'recommended';
+    const run = async collectionName => {
+      abort.signal.throwIfAborted();
+      const active = prepare(collectionName);
+      await active.initialize();
+      abort.signal.throwIfAborted();
+      onProgress?.('Running LaTeX and bibliography passes…');
+      const compiler = new engine[project.engine](active);
+      const result = await compiler.compile({
+        input: main.content, mainTexPath: main.path, additionalFiles: files.filter(file => file !== main),
+        shellEscape: false, verbose: 'info'
+      });
+      const log = result.logs?.flatMap(entry => [entry.cmd, entry.log || entry.stdout, entry.stderr, entry.missfontlog])
+        .filter(Boolean).join('\n\n') || result.log || '';
+      return { ...result, log, ms: performance.now() - start };
+    };
+    const first = await run(selected);
+    if (selected === 'recommended' && !first.success && /(?:File|can.t find).{0,180}\.(?:sty|cls|bst|def|fd|tfm).{0,12}(?:not found|\n)/i.test(first.log)) {
+      onProgress?.('Loading additional TeX Live packages…');
+      return run('extra');
+    }
+    return first;
   };
   try {
     return await Promise.race([job(), cancelled]);
   } catch (error) {
-    if (runner === active) {
-      active.terminate();
+    if (current === abort && runner) {
+      runner.terminate();
       runner = null;
     }
     throw error;

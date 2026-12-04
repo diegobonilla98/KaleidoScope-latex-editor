@@ -20,7 +20,8 @@ const source = Buffer.from(await (await writer.close()).arrayBuffer()).toString(
 await writeFile('dist/client/source.txt', source);
 await build({
   entryPoints: ['src/app.js'], outfile: 'dist/client/app.js', bundle: true, format: 'esm',
-  target: ['es2022'], minify: true, legalComments: 'inline'
+  target: ['es2022'], minify: true, legalComments: 'inline',
+  loader: { '.cls': 'text', '.bst': 'text', '.txt': 'text' }
 });
 await build({
   entryPoints: ['src/worker.js'], outfile: 'dist/server/index.js', bundle: true,

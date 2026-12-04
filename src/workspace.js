@@ -85,8 +85,8 @@ export class Workspace {
     this.fileTree = node('div', { class: 'file-tree', 'aria-label': 'Project files' });
     this.outline = node('div', { class: 'outline' });
     this.tabBar = node('div', { class: 'source-tabs', role: 'tablist', 'aria-label': 'Open files' });
-    this.editorHost = node('div', { class: 'editor-host' });
-    this.assetHost = node('div', { class: 'asset-host', hidden: true });
+    this.editorHost = node('div', { class: 'editor-host', hidden: true });
+    this.assetHost = node('div', { class: 'asset-host' }, empty('Choose or create a source file.'));
     this.editorFoot = node('div', { class: 'editor-footer' }, node('span', {}, 'Select a source file'));
     this.inline = node('div', { class: 'inline-tools', hidden: true });
     this.pdfArea = node('div', { class: 'pdf-area' }, empty('Compile the main document to see its PDF.'));
