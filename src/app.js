@@ -187,7 +187,7 @@ async function renderHome() {
         ['Download backup', saveBackup], ['Restore backup', chooseBackup],
         ['Download application source', () => { location.href = '/source.zip'; }],
         ['License', () => window.open('/license', '_blank', 'noopener')],
-        ['Sign out', () => { location.href = '/signout-with-chatgpt?returnTo=%2F'; }]
+        ['Sign out', () => { location.href = '/signout-with-chatgpt?return_to=%2F'; }]
       ]))),
       node('div', { class: 'library' }, node('div', { class: 'page-heading' },
         node('div', {}, node('h1', {}, 'Projects'), node('p', { class: 'subtle' }, 'Your private LaTeX research workspace')),

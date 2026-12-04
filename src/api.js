@@ -1,6 +1,6 @@
 import { maxFile, hashPattern, models, textFile, validPath } from './shared.js';
 import { body, boundedBytes, checkObjects, commit, createProject, enforce, first, getCredential, HttpError, json,
-  normalizePreferences, normalizeProject, objectKey, preferences, projectRow, readProject, rows, run, saveObject,
+  normalizePreferences, normalizeProject, objectKey, preferences, projectRow, readProject, readText, rows, run, saveObject,
   setCredential, statement, validId } from './store.js';
 import { agent, usage } from './agent.js';
 

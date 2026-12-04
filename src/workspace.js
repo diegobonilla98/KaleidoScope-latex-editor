@@ -322,6 +322,7 @@ export class Workspace {
   }
 
   async leave() {
+    if (this.mutation) await this.mutation;
     if (this.dirty.size && !await this.flush() && !await confirmAction('Leave with unsaved drafts?',
       'Local recovery data may still be available in this browser when you reopen the project.', 'Leave project')) return false;
     clearTimeout(this.autoTimer);
@@ -357,15 +358,22 @@ export class Workspace {
   }
 
   async mutate(edit, message, open) {
+    if (this.mutation) await this.mutation;
     if (!await this.flush()) return;
-    try {
+    this.status('Updating project…');
+    const change = async () => {
       const changed = { ...this.project, files: Object.assign(Object.create(null), this.project.files),
         directories: [...(this.project.directories ?? [])] };
       await edit(changed);
       const result = await this.api('', 'PUT', { ...changed, message });
       await this.replaceProject(result, open);
       notice(message + '.');
-    } catch (error) { this.showError(error); }
+    };
+    this.mutation = change().catch(error => {
+      this.status('Update failed', true);
+      this.showError(error);
+    });
+    try { await this.mutation; } finally { this.mutation = null; }
   }
 
   async newFile() {
@@ -703,6 +711,7 @@ export class Workspace {
     if (this.building) return;
     this.building = true;
     try {
+      if (this.mutation) await this.mutation;
       if (!await this.flush()) throw new Error('Resolve the save conflict or restore connectivity before compiling.');
       if (!this.project.main) throw new Error('Select a main LaTeX file before compiling.');
       this.compileButton.textContent = 'Cancel';

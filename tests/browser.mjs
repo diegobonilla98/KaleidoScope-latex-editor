@@ -143,6 +143,7 @@ try {
   await page.getByRole('button', { name: 'History', exact: true }).click();
   await page.getByRole('button', { name: 'Restore project version' }).click();
   await page.getByRole('button', { name: 'Restore', exact: true }).click();
+  await page.getByText('Restored project revision.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Saved', exact: true }).waitFor();
   await compile('Restored version');
   await page.getByText('Project', { exact: true }).click();

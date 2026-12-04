@@ -60,7 +60,7 @@ export default {
     const owner = request.headers.get('oai-authenticated-user-id');
     try {
       if (!owner) {
-        if (url.pathname === '/' && request.method === 'GET') return Response.redirect(url.origin + '/signin-with-chatgpt?returnTo=%2F', 302);
+        if (url.pathname === '/' && request.method === 'GET') return Response.redirect(url.origin + '/signin-with-chatgpt?return_to=%2F', 302);
         return json({ error: 'Sign in to your private workspace.' }, 401);
       }
       if (url.pathname.startsWith('/api/')) return await api(request, env, owner);
