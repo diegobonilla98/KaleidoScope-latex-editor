@@ -159,7 +159,8 @@ try {
   await page.screenshot({ path: join(directory, 'desktop.png') });
   await mobile.screenshot({ path: join(directory, 'mobile.png') });
   }
-  for (const [choice, name] of [['ieee', 'IEEE'], ['cvpr', 'CVPR'], ['neurips', 'NeurIPS']]) {
+  const templates = [['ieee', 'IEEE'], ['cvpr', 'CVPR'], ['neurips', 'NeurIPS']];
+  for (const [choice, name] of templates.filter(([id]) => !process.env.KALEIDOSCOPE_TEST_TEMPLATE || process.env.KALEIDOSCOPE_TEST_TEMPLATE === id)) {
     try {
       await begin('Acceptance · ' + name, choice);
       await compile(name + ' author template');
@@ -170,6 +171,7 @@ try {
     }
   }
   console.log(JSON.stringify({ screenshots: directory, problems, results: output }));
+  if (problems.length || output.some(result => result.failure)) process.exitCode = 1;
 } finally {
   await browser.close();
 }

@@ -64,9 +64,13 @@ Record additional experimental settings and derivations.
 `,
     'references.bib': ''
   };
-  if (choice === 'ieee') Object.assign(sources, {
-    'IEEEtran.cls': ieeeClass, 'IEEEtran.bst': ieeeBibliography, 'IEEEtran-LPPL.txt': ieeeLicense
-  });
+  if (choice === 'ieee') {
+    Object.assign(sources, {
+      'IEEEtran.cls': ieeeClass, 'IEEEtran.bst': ieeeBibliography, 'IEEEtran-LPPL.txt': ieeeLicense,
+      'references.bib': '@book{lamport1994latex, author={Leslie Lamport}, title={LaTeX: A Document Preparation System}, edition={2}, publisher={Addison-Wesley}, year={1994}}\n'
+    });
+    sources['sections/method.tex'] += String.raw`The manuscript uses LaTeX for typesetting~\cite{lamport1994latex}.` + '\n';
+  }
   const entries = Object.entries(sources);
   const files = Object.fromEntries(await pool(entries, async ([path, value]) => [path, await upload(value, true)]));
   return { files, directories: ['sections'], main: 'main.tex' };
