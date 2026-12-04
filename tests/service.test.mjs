@@ -13,7 +13,7 @@ const privateKey = 'sk-' + 'test_fixture_'.repeat(4);
 const source = String.raw`\documentclass{article}\begin{document}Original.\end{document}`;
 const encode = value => new TextEncoder().encode(value);
 
-function openAiFixture(request) {
+async function openAiFixture(request) {
   assert.equal(new URL(request.url).hostname, 'api.openai.com');
   assert.equal(request.headers.get('authorization'), 'Bearer ' + privateKey);
   if (new URL(request.url).pathname.startsWith('/v1/models/')) return Response.json({ id: 'gpt-6.1-terra' });
@@ -22,7 +22,13 @@ function openAiFixture(request) {
   [{ type: 'function_call', call_id: 'fc_test2', name: 'create_file',
     arguments: '{"path":"appendix/more.tex","content":"Additional analysis."}' }],
   [{ type: 'message', content: [{ type: 'output_text', text: 'Proposed two changes.' }] }]];
-  const output = outputs[Math.min(simulatedCalls++, outputs.length - 1)];
+  const { tools, input } = await request.json();
+  let output;
+  if (tools?.[0]?.name === 'replace_selection') {
+    assert.deepEqual(tools.map(tool => tool.name), ['replace_selection']);
+    output = input.some(item => item.type === 'function_call_output') ? outputs.at(-1) :
+      [{ type: 'function_call', call_id: 'fc_scope', name: 'replace_selection', arguments: '{"replacement":"compact"}' }];
+  } else output = outputs[Math.min(simulatedCalls++, outputs.length - 1)];
   const events = [
     { type: 'response.output_text.delta', delta: output[0].type === 'message' ? 'Proposed two changes.' : '' },
     { type: 'response.completed', response: { output, usage: { input_tokens: 100, output_tokens: 40 } } }
@@ -122,4 +128,28 @@ test('encrypt key, stream mocked model events, stage two files, and reject witho
   const after = await (await call(base)).json();
   assert.deepEqual(after.files, project.files);
   assert.equal((await call(base + '/proposals/' + id, 'PUT', { paths: ['main.tex'] })).status, 409);
+});
+
+test('stage a selected occurrence while preserving duplicate text and CRLF outside the range', async () => {
+  const source = 'A small sample.\r\nA small sample.\r\nAn unchanged line.\r\n';
+  const file = await store(source);
+  const created = await (await call('projects', 'POST', {
+    title: 'Selection fixture', engine: 'pdflatex', main: 'main.tex', files: { 'main.tex': file }
+  })).json();
+  const base = 'projects/' + created.id;
+  const conversation = await (await call(base + '/conversations', 'POST', { title: 'Inline edit' })).json();
+  const normalized = source.replace(/\r\n/g, '\n');
+  const from = normalized.lastIndexOf('small');
+  const endpoint = base + '/conversations/' + conversation.id + '/agent';
+  const scope = { path: 'main.tex', from, to: from + 5, text: 'small' };
+  const result = await call(endpoint, 'POST', { rev: created.rev, prompt: 'Improve wording.', inline: scope });
+  assert.equal(result.status, 200);
+  const events = (await result.text()).trim().split('\n').map(line => JSON.parse(line));
+  const proposal = await (await call(base + '/proposals/' + events.at(-1).proposalId)).json();
+  assert.deepEqual(Object.keys(proposal.changes), ['main.tex']);
+  const staged = await (await call('objects/' + proposal.changes['main.tex'].hash)).text();
+  assert.equal(staged, 'A small sample.\r\nA compact sample.\r\nAn unchanged line.\r\n');
+  assert.equal((await call(endpoint, 'POST', {
+    rev: created.rev, prompt: 'Improve wording.', inline: { ...scope, text: 'stale' }
+  })).status, 409);
 });

@@ -22,6 +22,8 @@ const toolset = [
   tool('move_file', 'Stage moving or renaming an existing file.', { from: string, to: string }),
   tool('delete_file', 'Stage removing a non-root file. Only use when relevant to the request.', { path: string })
 ];
+const selectionTool = tool('replace_selection', 'Stage a literal LaTeX replacement for the exact selected characters.',
+  { replacement: string });
 
 export async function usage(env, owner) {
   const date = new Date();
@@ -90,7 +92,7 @@ export async function completeAtCursor(request, env, owner, project, data) {
 }
 
 async function executeTool(name, input, context) {
-  const { env, owner, project, files, changes, log } = context;
+  const { env, owner, project, files, changes, log, inline } = context;
   const path = input.path;
   const present = path => validPath(path) && Object.hasOwn(files, path);
   const stage = async (target, content) => {
@@ -102,6 +104,11 @@ async function executeTool(name, input, context) {
     else changes[target] = entry;
     return `Staged ${target}`;
   };
+  if (inline) {
+    if (name !== 'replace_selection' || typeof input.replacement !== 'string') return 'Only the selected text can be modified.';
+    const replacement = inline.lineEnding === '\r\n' ? input.replacement.replace(/\r?\n/g, '\r\n') : input.replacement.replace(/\r\n/g, '\n');
+    return stage(inline.path, inline.content.slice(0, inline.start) + replacement + inline.content.slice(inline.end));
+  }
   const drop = target => {
     delete files[target];
     if (Object.hasOwn(project.files, target)) changes[target] = null;
@@ -178,6 +185,24 @@ export async function agent(request, env, owner, project, conversation, data) {
   const { settings } = await preferences(env, owner);
   const rates = models[settings.model];
   enforce(rates, 422, 'Choose a supported model with a published token price.');
+  let inline;
+  if (data.inline) {
+    const { path, from, to, text } = data.inline;
+    enforce(!data.proposal && validPath(path) && textFile(path) && Object.hasOwn(project.files, path) &&
+      Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from &&
+      typeof text === 'string' && text.length <= 13000 && text.length === to - from, 400, 'Select a passage of up to 13,000 characters.');
+    const content = await readText(env, owner, project.files[path]);
+    enforce(content !== null, 413, 'This file is too large for a staged edit.');
+    enforce(content.replace(/\r\n?/g, '\n').slice(from, to) === text, 409, 'The selected text changed. Select it again.');
+    const rawOffset = offset => {
+      for (const match of content.matchAll(/\r\n/g)) {
+        if (match.index >= offset) break;
+        offset++;
+      }
+      return offset;
+    };
+    inline = { path, content, start: rawOffset(from), end: rawOffset(to), lineEnding: content.includes('\r\n') ? '\r\n' : '\n' };
+  }
   const previous = data.proposal && await first(env, `SELECT * FROM proposals
     WHERE owner=? AND project=? AND id=? AND base=? AND status='pending'`, owner, project.id, data.proposal, project.rev);
   enforce(!data.proposal || previous, 409, 'The previous proposal is stale or already resolved.');
@@ -210,7 +235,7 @@ export async function agent(request, env, owner, project, conversation, data) {
       const notify = event => {
         if (!abort.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
       };
-      const input = history.reverse().map(message => ({ role: message.role, content: message.body.slice(0, 8000) }));
+      const input = inline ? [] : history.reverse().map(message => ({ role: message.role, content: message.body.slice(0, 8000) }));
       input.push({ role: 'user', content: data.prompt });
       const work = async () => {
         let final = '';
@@ -223,7 +248,9 @@ export async function agent(request, env, owner, project, conversation, data) {
             enforce(cost + estimatedInput * rates[0] + settings.maxOutput * rates[1] < settings.monthlyBudget * 1000000,
               402, 'This request would exceed the estimated monthly inference budget.');
             const result = await respond(key, {
-              model: settings.model, instructions, input, tools: toolset, parallel_tool_calls: false,
+              model: settings.model, instructions: inline ? instructions +
+                ' For this request, the selected text is the complete edit boundary. Use replace_selection with only the new characters to insert at that range. Preserve the surrounding wording and grammar. Only stage a replacement if the selection can satisfy the request; otherwise explain why.' : instructions,
+              input, tools: inline ? [selectionTool] : toolset, parallel_tool_calls: false,
               reasoning: { effort: settings.effort }, max_output_tokens: settings.maxOutput
             }, signal, notify);
             const used = result.usage ?? {};
@@ -244,7 +271,7 @@ export async function agent(request, env, owner, project, conversation, data) {
             input.push(...items);
             for (const call of calls) {
               notify({ type: 'progress', content: call.name.replaceAll('_', ' ') });
-              const output = await executeTool(call.name, JSON.parse(call.arguments), { env, owner, project, files, changes, log });
+              const output = await executeTool(call.name, JSON.parse(call.arguments), { env, owner, project, files, changes, log, inline });
               input.push({ type: 'function_call_output', call_id: call.call_id, output });
             }
           }

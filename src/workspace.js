@@ -16,7 +16,7 @@ const panel = (label, ...actions) => node('div', { class: 'panel-head' },
   node('h2', {}, label), node('div', { class: 'row' }, actions));
 const texSource = path => /\.(?:tex|bib|cls|sty|bst|tikz|ltx|bbx|cbx)$/i.test(path);
 const dirname = path => path.slice(0, path.lastIndexOf('/') + 1);
-const sectionDepth = ['part', 'chapter', 'section', 'subsection', 'subsubsection'];
+const sectionDepth = ['part', 'chapter', 'section', 'subsection', 'subsubsection', 'subsubsubsection'];
 
 function relativePath(from, target) {
   const left = dirname(from).split('/').filter(Boolean), right = target.split('/');
@@ -42,7 +42,7 @@ export class Workspace {
     this.tabs = [];
     this.sources = new Map();
     this.dirty = new Map();
-    this.closedFolders = new Set();
+    this.expandedFolders = new Set();
     this.conflicted = false;
     this.links = { labels: new Map(), citations: new Map() };
     this.build = null;
@@ -196,7 +196,7 @@ export class Workspace {
       dark: this.settings.theme === 'dark', shortcut: this.settings.compileShortcut,
       compile: () => this.compile(), save: () => this.flush(), changed: value => this.changed(value),
       selection: state => this.updateStatus(state), complete: kind => this.complete(kind),
-      assist: () => this.selectedAction('Rewrite the selected passage for clarity and academic tone.'),
+      assist: () => this.selectedAction('Rewrite the selected passage for clarity and academic tone.', true),
       definition: () => this.definition(), outline: () => this.navigateSections(),
       suggest: () => this.suggest(), suggestionCleared: () => { this.suggestionTray.hidden = true; }
     });
@@ -509,10 +509,10 @@ export class Workspace {
       .sort((a, b) => Number(b.folders) - Number(a.folders) || a.name.localeCompare(b.name)).flatMap(entry => {
         const row = node('div', { class: 'file-row' + (this.active === entry.path ? ' active' : '') });
         row.style.setProperty('--level', level);
-        const collapsed = this.closedFolders.has(entry.path);
+        const collapsed = !this.expandedFolders.has(entry.path);
         const toggle = () => {
-          if (collapsed) this.closedFolders.delete(entry.path);
-          else this.closedFolders.add(entry.path);
+          if (collapsed) this.expandedFolders.add(entry.path);
+          else this.expandedFolders.delete(entry.path);
           this.renderTree();
         };
         const actions = [
@@ -589,6 +589,12 @@ export class Workspace {
       }
       this.active = path;
       this.writerTools.hidden = this.editorHost.hidden;
+      const folders = path.split('/');
+      folders.pop();
+      while (folders.length) {
+        this.expandedFolders.add(folders.join('/'));
+        folders.pop();
+      }
       this.renderTree();
       this.renderTabs();
       if (this.activeEdit === path) {
@@ -640,12 +646,12 @@ export class Workspace {
     if (selection.empty && this.inline.hidden) return;
     this.inline.hidden = selection.empty;
     if (!selection.empty && !this.inline.childNodes.length) {
-      this.inline.append(button('Rewrite', () => this.selectedAction('Rewrite the selected passage for clarity and academic tone.')),
+      this.inline.append(button('Rewrite', () => this.selectedAction('Rewrite the selected passage for clarity and academic tone.', true)),
         button('Explain', () => this.selectedAction('Explain the selected mathematics or passage. Do not edit the project.')),
         menu('AI actions', [
-          ['Shorten', () => this.selectedAction('Shorten the selected passage while preserving scientific meaning.')],
-          ['Expand', () => this.selectedAction('Expand the selected passage without inventing results.')],
-          ['Correct LaTeX', () => this.selectedAction('Correct LaTeX syntax in the selection.')],
+          ['Shorten', () => this.selectedAction('Shorten the selected passage while preserving scientific meaning.', true)],
+          ['Expand', () => this.selectedAction('Expand the selected passage without inventing results.', true)],
+          ['Correct LaTeX', () => this.selectedAction('Correct LaTeX syntax in the selection.', true)],
           ['Check derivation', () => this.selectedAction('Review the selected derivation and point out any missing assumptions.')],
           ['Ask about selection', () => this.askSelection()]
         ]));
@@ -702,12 +708,17 @@ export class Workspace {
     if (text) await this.selectedAction(text);
   }
 
-  selectedAction(instruction) {
+  selectedAction(instruction, edit = false) {
     const selected = this.editor.selection();
-    const context = selected.text ? selected.text :
-      this.editor.view.state.doc.lineAt(selected.from).text;
-    const prompt = `${instruction}\n\nSource: ${this.activeEdit} at line ${selected.line}. The selected or cursor-adjacent source follows:\n${context.slice(0, 13000)}`;
-    return this.assistant.send(prompt);
+    const doc = this.editor.view.state.doc;
+    const line = doc.lineAt(selected.from);
+    const { from, to, text } = selected.text ? selected : line;
+    if (edit && (!text.trim() || text.length > 13000)) return notice('Select a passage of up to 13,000 characters.');
+    const path = this.activeEdit;
+    let prompt = `${instruction}\n\nSource: ${path} at line ${selected.line}.\nSelected LaTeX:\n${text.slice(0, 13000)}`;
+    if (edit) prompt += '\n\nRead-only context before the selection:\n' + doc.sliceString(Math.max(0, from - 400), from) +
+      '\n\nRead-only context after the selection:\n' + doc.sliceString(to, Math.min(doc.length, to + 400));
+    return this.assistant.send(prompt, { inline: edit ? { path, from, to, text } : undefined });
   }
 
   async indexSources() {
@@ -726,7 +737,7 @@ export class Workspace {
         for (const m of line.matchAll(/\\label\{([^}]+)\}/g)) if (!labels.has(m[1])) labels.set(m[1], location);
         const cite = line.match(/^\s*@\w+\s*\{\s*([^,]+),/);
         if (cite && !citations.has(cite[1])) citations.set(cite[1], location);
-        const section = line.match(/\\(part|chapter|section|subsection|subsubsection)\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})+)\}/);
+        const section = line.match(/\\(part|chapter|(?:sub){0,3}section)\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})+)\}/);
         if (section) items.push({ ...location, label: section[2].replace(/\\[a-zA-Z]+\s*|[{}]/g, ''), type: section[1] });
         for (const [, include] of line.matchAll(/\\(?:input|include)\s*\{([^}]+)\}/g)) items.push({ include });
       });
