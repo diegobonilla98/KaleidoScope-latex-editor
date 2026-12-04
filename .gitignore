@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.local/
+.dev.vars*
+.env*
+!.env.example
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.pdf
+*.zip
+*.tar.gz
